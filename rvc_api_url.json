@@ -1,0 +1,6 @@
+{
+  "api_url": "https://promoting-friends-neighbor-parts.trycloudflare.com",
+  "updated": "2026-12-06 07:20 CST",
+  "window": "daily 14:00-18:00 CST",
+  "note": "Current RVC convert API base URL. Updated at each Kaggle session start; the upload page reads this file so it always points at the live session."
+}
