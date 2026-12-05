@@ -44,6 +44,29 @@ def run(cmd, **kw):
     return r
 
 
+def parse_multipart(body, content_type):
+    """Parse multipart/form-data with stdlib email (cgi is gone in Py3.13).
+    Returns {name: ("file", filename, bytes) | ("text", str)}."""
+    from email.parser import BytesParser
+    from email.policy import default
+
+    head = (b"Content-Type: " + content_type.encode("utf-8", "ignore")
+            + b"\r\nMIME-Version: 1.0\r\n\r\n")
+    msg = BytesParser(policy=default).parsebytes(head + body)
+    fields = {}
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if not name:
+            continue
+        payload = part.get_payload(decode=True)
+        filename = part.get_filename()
+        if filename:
+            fields[name] = ("file", filename, payload or b"")
+        else:
+            fields[name] = ("text", (payload or b"").decode("utf-8", "replace"))
+    return fields
+
+
 def gradio_convert(audio_rel_path, out_rel_path, pitch, index_rate, index_value):
     from gradio_client import Client
 
@@ -69,7 +92,7 @@ def gradio_convert(audio_rel_path, out_rel_path, pitch, index_rate, index_value)
         param_17=False,
         param_18=1.0,
         param_19=1.0,
-        param_20="0",
+        param_20=0,  # Speaker ID: enum is int [0], NOT the string "0"
         param_21="off",
         param_22=12,
         api_name="/enforce_terms",
@@ -185,29 +208,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"ok": False, "error": "not found"})
         if self.headers.get("X-API-Key") != TOKEN:
             return self._json(401, {"ok": False, "error": "bad or missing X-API-Key"})
-        import cgi
-
-        form = cgi.FieldStorage(fp=self.rfile, headers=self.headers,
-                                environ={"REQUEST_METHOD": "POST",
-                                         "CONTENT_TYPE": self.headers.get("Content-Type", "")})
-        if "audio" not in form or not getattr(form["audio"], "file", None):
-            return self._json(400, {"ok": False, "error": "missing audio file field"})
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length)
         try:
-            pitch = float(form.getvalue("pitch", "0"))
-            index_rate = float(form.getvalue("index_rate", "0.75"))
-            vocals_only = str(form.getvalue("vocals_only", "0")) == "1"
+            fields = parse_multipart(body, self.headers.get("Content-Type", ""))
+        except Exception as e:  # noqa: BLE001
+            return self._json(400, {"ok": False, "error": f"bad multipart: {e}"})
+        audio = fields.get("audio")
+        if not audio or audio[0] != "file":
+            return self._json(400, {"ok": False, "error": "missing audio file field"})
+
+        def _text(name, default):
+            v = fields.get(name)
+            return v[1] if v and v[0] == "text" else default
+
+        try:
+            pitch = float(_text("pitch", "0"))
+            index_rate = float(_text("index_rate", "0.75"))
+            vocals_only = _text("vocals_only", "0") == "1"
         except ValueError:
             return self._json(400, {"ok": False, "error": "bad pitch/index_rate"})
         if not -24 <= pitch <= 24:
             return self._json(400, {"ok": False, "error": "pitch must be -24..24"})
-        up = form["audio"]
-        ext = Path(up.filename or "input.mp3").suffix.lower() or ".mp3"
+        _, filename, audio_bytes = audio
+        ext = Path(filename or "input.mp3").suffix.lower() or ".mp3"
         if ext not in (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"):
             return self._json(400, {"ok": False, "error": f"unsupported audio type {ext}"})
         tmp = WORK / f"upload_{uuid.uuid4().hex[:8]}{ext}"
         WORK.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "wb") as f:
-            shutil.copyfileobj(up.file, f)
+        tmp.write_bytes(audio_bytes)
         try:
             with LOCK:
                 out = pipeline(tmp, pitch, index_rate, vocals_only)
