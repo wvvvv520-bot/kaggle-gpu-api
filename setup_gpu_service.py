@@ -15,6 +15,10 @@ What it does:
 
 The token + tunnel URL are the two things the caller needs. Both change
 every session; the daily job re-runs this file and reports the new pair.
+The service and tunnel are started detached (start_new_session=True), so
+interrupting this cell does NOT kill them; they keep running until the
+session ends. (Lesson from the 2026-12-06 manual test: without detaching,
+the service died the moment the setup cell was interrupted.)
 """
 import os
 import re
@@ -37,11 +41,12 @@ with open(TOKEN_FILE, "w") as f:
     f.write(token)
 print("GPU_API_TOKEN=" + token, flush=True)
 
-# 1. Start the API service.
+# 1. Start the API service (detached: survives if this cell is interrupted).
 env = dict(os.environ, GPU_API_TOKEN=token, GPU_API_PORT="8000")
 svc_log = open(SERVICE_LOG, "wb")
 subprocess.Popen([sys.executable, "gpu_api.py"], env=env,
-                 stdout=svc_log, stderr=subprocess.STDOUT)
+                 stdout=svc_log, stderr=subprocess.STDOUT,
+                 start_new_session=True)
 for _ in range(30):
     time.sleep(1)
     try:
@@ -64,7 +69,8 @@ if not os.path.exists(CLOUDFLARED):
     os.chmod(CLOUDFLARED, 0o755)
 tun_log = open(TUNNEL_LOG, "wb")
 subprocess.Popen([CLOUDFLARED, "tunnel", "--url", "http://localhost:8000"],
-                 stdout=tun_log, stderr=subprocess.STDOUT)
+                 stdout=tun_log, stderr=subprocess.STDOUT,
+                 start_new_session=True)
 tunnel_url = None
 for _ in range(120):
     time.sleep(1)
